@@ -49,6 +49,18 @@ Hi have a look at program.md and let's kick off a new experiment! let's do the s
 
 The `program.md` file is essentially a super lightweight "skill".
 
+## Reviewing experiments offline
+
+Run [analysis.ipynb](analysis.ipynb) from the repository root with pandas, NumPy and
+Matplotlib installed. Log one attempt per line using the five columns in
+[program.md](program.md#logging-results). Rerun all cells after appending results.
+The notebook skips incomplete attempts in comparisons while preserving their
+numbers. Only successful chart exports replace `results/progress.png`.
+
+Run `python -m unittest discover -s tests` to check the notebook and training
+metrics with synthetic data, a simulated clock and a stand-in model. These
+checks do not download training data or require a GPU.
+
 ## Project structure
 
 ```

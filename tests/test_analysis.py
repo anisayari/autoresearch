@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import matplotlib
 
@@ -16,19 +17,23 @@ NOTEBOOK = Path(__file__).resolve().parents[1] / "analysis.ipynb"
 HEADER = "commit\tval_bpb\tmemory_gb\tstatus\tdescription\n"
 
 
-def run_notebook(rows=None, header=HEADER):
+def run_notebook(rows=None, header=HEADER, *, namespace=None, directory=None):
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
-    namespace = {}
-    with tempfile.TemporaryDirectory() as directory:
+    if namespace is None:
+        namespace = {}
+    workspace = tempfile.TemporaryDirectory() if directory is None else contextlib.nullcontext(directory)
+    with workspace as folder:
         previous = Path.cwd()
         try:
-            os.chdir(directory)
+            os.chdir(folder)
             if rows is not None:
                 Path("results.tsv").write_text(header + rows, encoding="utf-8")
-            with contextlib.redirect_stdout(io.StringIO()):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
                 for cell in notebook["cells"]:
                     if cell["cell_type"] == "code":
                         exec("".join(cell["source"]), namespace)
+            namespace["console"] = output.getvalue()
             namespace["exported"] = Path("results/progress.png").is_file()
             if Path("progress.png").exists():
                 raise AssertionError("The README illustration would be replaced")
@@ -70,3 +75,50 @@ class AnalysisTests(unittest.TestCase):
         self.assertTrue(result["exported"])
         with self.assertRaisesRegex(ValueError, "Missing columns"):
             run_notebook("", header="commit\tstatus\n")
+
+    def test_description_does_not_shift_scores_or_consume_the_next_attempt(self):
+        result = run_notebook(
+            "0000001\t1.2\t4\tkeep\tfirst\tliteral tab\n"
+            '0000002\t1.1\t4\tkeep\t"quote never closed\n'
+            '0000003\t1.0\t4\tkeep\t"quoted\ttext"\n'
+            "0000004\t0.5\t4\tkeep",
+            header="\ufeff" + HEADER,
+        )
+        self.assertEqual(list(result["kept"].index), [1, 2, 3])
+        self.assertEqual(result["malformed"], [4])
+        self.assertEqual(result["best_row"]["commit"], "0000003")
+        self.assertEqual(result["best_row"]["description"], "quoted\ttext")
+        self.assertEqual(result["baseline"]["description"], "first\tliteral tab")
+        self.assertAlmostEqual(result["improvement"], 0.2)
+
+    def test_short_rows_and_missing_commits_are_unscored(self):
+        result = run_notebook("aaa\n\t0.1\t4\tkeep\tno commit\nbbb\t0.9\t4\tkeep\t\n")
+        self.assertEqual(list(result["invalid"].index), [1, 2])
+        self.assertEqual(result["baseline"].name, 3)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            run_notebook("", header=HEADER.rstrip() + "\tstatus\n")
+
+    def test_comparisons_reset_on_rerun_in_same_kernel(self):
+        session = run_notebook("aaa\t1.2\t4\tkeep\tbaseline\n")
+        run_notebook("bbb\t1.0\t3\tdiscard\ttrial\n", namespace=session)
+        for key in ("baseline", "best_row", "best_so_far", "improvement"):
+            self.assertIsNone(session[key])
+        run_notebook("", header="   \n", namespace=session)
+        self.assertTrue(session["discarded"].empty)
+        self.assertIsNone(session["fig"])
+
+    def test_failed_chart_write_leaves_previous_export_intact(self):
+        def fail(_figure, path, **_kwargs):
+            Path(path).write_bytes(b"partial image")
+            raise OSError("disk full")
+
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory) / "results/progress.png"
+            chart.parent.mkdir()
+            chart.write_bytes(b"last complete image")
+            with patch.object(plt.Figure, "savefig", fail), self.assertRaisesRegex(OSError, "disk full"):
+                run_notebook("abc\t1.2\t4\tkeep\tbaseline\n", directory=directory)
+            result = run_notebook("", directory=directory)
+            self.assertIn("previous results", result["console"])
+            self.assertEqual(chart.read_bytes(), b"last complete image")
+            self.assertEqual(list(chart.parent.iterdir()), [chart])

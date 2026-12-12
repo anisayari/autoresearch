@@ -9,6 +9,7 @@ os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
 import gc
+import math
 import time
 from dataclasses import dataclass, asdict
 
@@ -537,6 +538,7 @@ def get_weight_decay(progress):
 t_start_training = time.time()
 smooth_train_loss = 0
 total_training_time = 0
+measured_steps = 0
 step = 0
 
 while True:
@@ -566,9 +568,9 @@ while True:
     train_loss_f = train_loss.item()
 
     # Fast fail: abort if loss is exploding
-    if train_loss_f > 100:
+    if not math.isfinite(train_loss_f) or train_loss_f > 100:
         print("FAIL")
-        exit(1)
+        raise SystemExit(1)
 
     torch.cuda.synchronize()
     t1 = time.time()
@@ -576,6 +578,7 @@ while True:
 
     if step > 10:
         total_training_time += dt
+        measured_steps += 1
 
     # Logging
     ema_beta = 0.9
@@ -614,7 +617,7 @@ with autocast_ctx:
 # Final summary
 t_end = time.time()
 startup_time = t_start_training - t_start
-steady_state_mfu = 100 * num_flops_per_token * TOTAL_BATCH_SIZE * (step - 10) / total_training_time / H100_BF16_PEAK_FLOPS if total_training_time > 0 else 0
+steady_state_mfu = 100 * num_flops_per_token * TOTAL_BATCH_SIZE * measured_steps / total_training_time / H100_BF16_PEAK_FLOPS if total_training_time > 0 else 0
 peak_vram_mb = torch.cuda.max_memory_allocated() / 1024 / 1024
 
 print("---")
